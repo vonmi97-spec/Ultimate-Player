@@ -13,6 +13,16 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
+      - name: Moteur de détection du corps (MediaPipe, embarqué dans l'APK)
+        run: |
+          set -e
+          D=app/src/main/assets/mp
+          mkdir -p $D/wasm /tmp/mp
+          cd /tmp/mp && npm pack @mediapipe/tasks-vision@1.2.3 && tar xzf mediapipe-tasks-vision-1.2.3.tgz && cd -
+          cp /tmp/mp/package/vision_bundle.js $D/
+          cp /tmp/mp/package/wasm/vision_wasm_internal.js /tmp/mp/package/wasm/vision_wasm_internal.wasm $D/wasm/
+          curl -fsSL --retry 3 -o $D/pose_landmarker_full.task https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task
+          ls -la $D $D/wasm
       - run: gradle assembleDebug --no-daemon
       - run: cp app/build/outputs/apk/debug/app-debug.apk UltimatePlayer.apk
       - uses: actions/upload-artifact@v4

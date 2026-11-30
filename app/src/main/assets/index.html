@@ -84,6 +84,9 @@
   #loupe{position:absolute;top:8px;width:150px;height:150px;border-radius:50%;border:3px solid var(--acc);display:none;pointer-events:none;box-shadow:0 4px 16px #000a}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
   .meas{font-size:14px;line-height:1.7;margin-top:8px}
+  #cd{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:96px;font-weight:900;color:#fff;text-shadow:0 4px 24px #000;pointer-events:none}
+  .qual{font-size:12px;line-height:1.5;margin:4px 0 8px}.qual div{padding:2px 0}.qual .ok{color:var(--ok)}.qual .ko{color:var(--acc2)}
+  #liveTxt.ok{color:var(--ok)}
 </style>
 </head>
 <body>
@@ -138,18 +141,27 @@
     <label>Taille du joueur</label>
     <select id="scanH"></select>
     <div class="hint">Une photo ne donne pas les centimètres réels : la taille sert d'échelle. Tout le reste est mesuré sur la photo.</div>
-    <div class="warn">Joueur debout, de face, en entier (tête et pieds visibles), bras écartés à l'horizontale. Téléphone droit, à hauteur de taille, à 3–4 m.</div>
+    <div class="warn">Joueur debout, de face, en entier (tête et pieds visibles), bras écartés à l'horizontale. Téléphone droit, à hauteur de taille, à 3–4 m. Le squelette se place tout seul ; la photo reste sur le téléphone.</div>
     <label class="chk"><input type="checkbox" id="consentPhoto"> <span id="consentTxt">La personne photographiée est d'accord pour être prise en photo.</span></label>
-    <video id="vid" autoplay playsinline muted style="margin-top:12px;display:none"></video>
-    <div class="btns">
+    <div id="camWrap" style="position:relative;margin-top:12px;display:none">
+      <video id="vid" autoplay playsinline muted></video>
+      <canvas id="ov" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;background:transparent"></canvas>
+      <div id="cd"></div>
+    </div>
+    <div class="step" id="liveTxt" style="display:none"></div>
+    <div class="btns" id="srcBtns">
       <button class="b1" id="camBtn">Ouvrir la caméra</button>
       <button class="b2" id="galBtn">Choisir une photo</button>
     </div>
-    <button class="b1" id="shotBtn" style="display:none;width:100%;margin-top:8px">📸 Prendre la photo</button>
+    <div id="camCtl" style="display:none">
+      <label class="chk"><input type="checkbox" id="autoShot" checked> <span>Photo automatique dès que la pose est bonne (pratique avec le téléphone posé)</span></label>
+      <div class="btns"><button class="b2" id="flipCam">🔄 Changer de caméra</button><button class="b1" id="shotBtn">📸 Prendre la photo</button></div>
+    </div>
     <input type="file" id="file" accept="image/*" style="display:none">
   </div>
   <div id="sc2" style="display:none">
     <div class="step" id="stepTxt"></div>
+    <div class="qual" id="qual"></div>
     <div id="vp" style="position:relative;border-radius:12px;overflow:hidden;background:#000">
       <canvas id="cv" style="width:100%;display:block;touch-action:none"></canvas>
       <canvas id="loupe" width="400" height="400"></canvas>
@@ -591,7 +603,9 @@ function syncPanels(){ // après un scan : renvoie les valeurs dans le bon menu
 }
 
 $("closeScan").onclick=()=>{stopCam();$("scan").style.display="none"};
-function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$("vid").style.display="none";$("shotBtn").style.display="none"}
+function stopCam(){cancelAnimationFrame(liveRAF);liveRAF=0;clearCount();
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  ["camWrap","camCtl","liveTxt"].forEach(id=>$(id).style.display="none");$("srcBtns").style.display="flex"}
 function resetScan(){stopCam();img=null;$("sc1").style.display="block";$("sc2").style.display="none";$("sc3").style.display="none"}
 $("restart").onclick=resetScan;$("restart2").onclick=resetScan;
 function okH(){const h=+$("scanH").value,a=+$("scanAge").value;
@@ -599,14 +613,55 @@ function okH(){const h=+$("scanH").value,a=+$("scanAge").value;
   if(!(h>=70&&h<=240)){alert("Choisis la taille du joueur.");return false}
   if(kidMode&&!(a>=4&&a<=17)){alert("Choisis l'âge de l'enfant.");return false}
   return true}
-$("camBtn").onclick=async()=>{
-  if(!okH())return;
-  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment",width:{ideal:1920},height:{ideal:1080}},audio:false});
-    $("vid").srcObject=stream;$("vid").style.display="block";$("shotBtn").style.display="block";$("vid").scrollIntoView({behavior:"smooth"});
-  }catch(e){alert("Caméra indisponible ("+e.name+"). Autorise l'appareil photo ou utilise « Choisir une photo ».")}
-};
-$("shotBtn").onclick=()=>{const v=$("vid"),c=document.createElement("canvas");c.width=v.videoWidth;c.height=v.videoHeight;
-  c.getContext("2d").drawImage(v,0,0);const i=new Image();i.onload=()=>{stopCam();startEdit(i)};i.src=c.toDataURL("image/jpeg",.92)};
+let facing="environment";
+async function openCam(){
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}},audio:false});
+    const v=$("vid");v.srcObject=stream;v.style.transform=facing==="user"?"scaleX(-1)":"";$("ov").style.transform=v.style.transform;
+    $("camWrap").style.display="block";$("camCtl").style.display="block";$("liveTxt").style.display="block";$("srcBtns").style.display="none";
+    $("camWrap").scrollIntoView({behavior:"smooth",block:"start"});startLive();
+  }catch(e){stopCam();alert("Caméra indisponible ("+e.name+"). Autorise l'appareil photo ou utilise « Choisir une photo ».")}
+}
+$("camBtn").onclick=()=>{if(okH())openCam()};
+$("flipCam").onclick=()=>{facing=facing==="environment"?"user":"environment";cancelAnimationFrame(liveRAF);liveRAF=0;clearCount();openCam()};
+function shoot(){const v=$("vid");if(!v.videoWidth)return;const c=document.createElement("canvas");c.width=v.videoWidth;c.height=v.videoHeight;
+  c.getContext("2d").drawImage(v,0,0);const i=new Image();i.onload=()=>{stopCam();startEdit(i)};i.src=c.toDataURL("image/jpeg",.92)}
+$("shotBtn").onclick=shoot;
+$("autoShot").onchange=()=>{okSince=0;clearCount()};
+
+// ---- détection en direct : guide la pose et déclenche la photo toute seule
+let liveRAF=0,liveT=0,okSince=0,cdTimer=null,cdN=0;
+function clearCount(){clearInterval(cdTimer);cdTimer=null;cdN=0;const e=$("cd");if(e)e.style.display="none"}
+async function startLive(){
+  const t=$("liveTxt");t.className="step";t.innerHTML="🔍 Chargement de la détection du corps…";
+  try{await getPose("VIDEO")}catch(e){t.innerHTML="📸 Cadre le joueur en entier puis prends la photo.<small>Détection automatique indisponible sur ce téléphone.</small>";return}
+  if(!stream)return;okSince=0;
+  const loop=()=>{if(!stream)return;liveRAF=requestAnimationFrame(loop);
+    const v=$("vid"),now=performance.now();if(v.readyState<2||now-liveT<110)return;liveT=now;
+    let r;try{r=PL.detectForVideo(v,now)}catch(e){return}
+    liveCheck(r,v.videoWidth,v.videoHeight)};
+  liveRAF=requestAnimationFrame(loop);
+}
+function liveCheck(r,W,H){
+  const o=$("ov"),g=o.getContext("2d");o.width=W;o.height=H;g.clearRect(0,0,W,H);
+  const t=$("liveTxt"),lm=r&&r.landmarks&&pickPose(r.landmarks);
+  if(!lm){okSince=0;clearCount();t.className="step";t.innerHTML="🔍 Aucun joueur détecté<small>Place le joueur en entier dans l'image, de face, bien éclairé.</small>";return}
+  const q=poseQuality(lm.map(p=>({x:p.x*W,y:p.y*H,v:p.visibility??1})),W,H,r.landmarks.length);
+  const good=q.every(c=>c.ok);
+  g.lineWidth=Math.max(3,W/180);g.strokeStyle=good?"#3ddc97":"#ffb347";g.fillStyle=g.strokeStyle;
+  [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,29],[28,30],[29,31],[30,32]].forEach(([a,b])=>{
+    g.beginPath();g.moveTo(lm[a].x*W,lm[a].y*H);g.lineTo(lm[b].x*W,lm[b].y*H);g.stroke()});
+  [0,11,12,13,14,15,16,23,24,25,26,27,28].forEach(i=>{g.beginPath();g.arc(lm[i].x*W,lm[i].y*H,g.lineWidth*1.6,0,7);g.fill()});
+  const bad=q.find(c=>!c.ok);
+  if(!good){okSince=0;clearCount();t.className="step";t.innerHTML="↪️ "+bad.fix+"<small>"+q.map(c=>(c.ok?"✅ ":"⬜ ")+c.n).join(" · ")+"</small>";return}
+  t.className="step ok";
+  if(!$("autoShot").checked){t.innerHTML="✅ Pose parfaite : prends la photo !";return}
+  if(!okSince)okSince=performance.now();
+  if(cdTimer){t.innerHTML="✅ Ne bouge plus…";return}
+  if(performance.now()-okSince<700){t.innerHTML="✅ Pose parfaite, reste immobile…";return}
+  cdN=3;const e=$("cd");e.textContent=cdN;e.style.display="flex";
+  cdTimer=setInterval(()=>{cdN--;if(cdN>0){e.textContent=cdN;return}clearCount();shoot()},700);
+}
 $("galBtn").onclick=()=>{if(okH())$("file").click()};
 $("file").onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
   r.onload=()=>{const i=new Image();i.onload=()=>startEdit(i);i.src=r.result};r.readAsDataURL(f);e.target.value=""};
@@ -626,16 +681,127 @@ $("zOut").onclick=()=>zoomAt(1/1.6,cv.clientWidth/2,cv.clientHeight/2);
 $("zFit").onclick=fit;
 const toImg=(x,y)=>({x:(x-view.ox)/view.s,y:(y-view.oy)/view.s});
 
-function startEdit(i){
-  img=i;pts=[];taps=[];sel=null;phase="head";
+// ===== DÉTECTION AUTOMATIQUE DU CORPS =====
+// MediaPipe Pose, embarqué dans l'appli : la photo ne quitte jamais le téléphone.
+let PL=null,plMode="",plLoading=null,autoQ=null;
+function loadScript(src){return new Promise((ok,ko)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=()=>ko(new Error(src));document.head.appendChild(s)})}
+async function getPose(mode){
+  if(!PL){
+    if(!plLoading)plLoading=(async()=>{
+      if(!window.Vision)await loadScript("mp/vision_bundle.js");
+      const fs=await Vision.FilesetResolver.forVisionTasks(new URL("mp/wasm",location.href).href);
+      const buf=new Uint8Array(await (await fetch("mp/pose_landmarker_full.task")).arrayBuffer());
+      const opt=d=>({baseOptions:{modelAssetBuffer:buf.slice(),delegate:d},runningMode:"IMAGE",numPoses:3,outputSegmentationMasks:true,
+        minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minTrackingConfidence:.4});
+      try{PL=await Vision.PoseLandmarker.createFromOptions(fs,opt("GPU"))}catch(e){PL=await Vision.PoseLandmarker.createFromOptions(fs,opt("CPU"))}
+      plMode="IMAGE";
+    })();
+    try{await plLoading}catch(e){plLoading=null;throw e}
+  }
+  if(plMode!==mode){await PL.setOptions({runningMode:mode,outputSegmentationMasks:mode==="IMAGE"});plMode=mode}
+  return PL;
+}
+function pickPose(all){ // le plus grand et le plus centré si plusieurs personnes
+  let best=null,bs=-1;
+  all.forEach(lm=>{const ys=lm.map(p=>p.y),xs=lm.map(p=>p.x),h=Math.max(...ys)-Math.min(...ys),cx=(Math.min(...xs)+Math.max(...xs))/2;
+    const s=h*(1.2-Math.abs(cx-.5));if(s>bs){bs=s;best=lm}});
+  return best;
+}
+// contrôles de qualité, sur des points en pixels {x,y,v}
+function poseQuality(L,W,H,n){
+  const mid=(a,b)=>({x:(L[a].x+L[b].x)/2,y:(L[a].y+L[b].y)/2});
+  const foot=Math.max(L[29].y,L[30].y,L[31].y,L[32].y),top=L[0].y-.09*(foot-L[0].y),hb=foot-top;
+  const vis=Math.min(...[0,11,12,23,24,27,28].map(i=>L[i].v));
+  const sh=mid(11,12),ft=mid(27,28),tilt=Math.abs(Math.atan2(ft.x-sh.x,ft.y-sh.y))*180/Math.PI;
+  const armY=Math.max(Math.abs(L[15].y-L[11].y),Math.abs(L[16].y-L[12].y))/hb;
+  const armX=Math.min(Math.abs(L[15].x-L[11].x),Math.abs(L[16].x-L[12].x))/hb;
+  const q=[
+    {n:"Joueur visible",ok:vis>=.5,fix:"Le corps est mal visible : plus de lumière, rien devant le joueur."},
+    {n:"Tête",ok:top>H*.01,fix:"La tête est coupée : recule ou baisse un peu le téléphone."},
+    {n:"Pieds",ok:foot<H*.985,fix:"Les pieds sont coupés : recule ou monte un peu le téléphone."},
+    {n:"Bras à l'horizontale",ok:armY<.08&&armX>.12,fix:"Écarte les bras à l'horizontale, à hauteur des épaules."},
+    {n:"Bien droit",ok:tilt<5,fix:"Tiens-toi bien droit et tiens le téléphone vertical."},
+    {n:"Assez grand",ok:hb>H*.5,fix:"Le joueur est trop petit dans l'image : rapproche-toi."}];
+  if(n>1)q.push({n:"Seul",ok:false,fix:"Plusieurs personnes dans l'image : le joueur doit être seul.",soft:true});
+  return q;
+}
+async function autoDetect(){
+  const L0=await getPose("IMAGE");
+  const k=Math.min(1,1024/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement("canvas");
+  c.width=Math.round(img.naturalWidth*k);c.height=Math.round(img.naturalHeight*k);c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+  const r=L0.detect(c),W=c.width,H=c.height;let out=null;
+  try{
+    if(r.landmarks&&r.landmarks.length){
+      const lm=pickPose(r.landmarks),i=r.landmarks.indexOf(lm),m=r.segmentationMasks&&r.segmentationMasks[i];
+      out={lm,W,H,n:r.landmarks.length,mask:m?m.getAsFloat32Array().slice():null,mw:m?m.width:0,mh:m?m.height:0};
+    }
+  }finally{(r.segmentationMasks||[]).forEach(m=>{try{m.close()}catch(e){}})}
+  return out;
+}
+function poseToPts(d){
+  const {lm,W,H,mask,mw,mh}=d,f=img.naturalWidth/W;
+  const L=lm.map(p=>({x:p.x*W,y:p.y*H,v:p.visibility??1}));
+  const M=(x,y)=>{if(!mask)return 0;const X=Math.round(x*mw/W),Y=Math.round(y*mh/H);return X<0||Y<0||X>=mw||Y>=mh?0:mask[Y*mw+X]};
+  const pair=(a,b)=>L[a].x<=L[b].x?[L[a],L[b]]:[L[b],L[a]]; // G = côté gauche de l'image
+  // sol : bas des pieds, affiné avec la silhouette
+  const feet=[[27,29,31],[28,30,32]].map(([a,h,t])=>{let x=(L[h].x+L[t].x)/2,y=Math.max(L[h].y,L[t].y);
+    if(mask){let g=0;for(let yy=y;yy<y+H*.04&&yy<H;yy++){if(M(x,yy)>.5||M(x-3,yy)>.5||M(x+3,yy)>.5){y=yy;g=0}else if(++g>3)break}}
+    return{x,y}}).sort((a,b)=>a.x-b.x);
+  const floor=Math.max(feet[0].y,feet[1].y),N=L[0];
+  let hb=floor-N.y,top=N.y-.085*hb;
+  if(mask){ // sommet du crâne : premier rang de la silhouette au-dessus du nez
+    const half=Math.max(4,Math.abs(L[7].x-L[8].x)*.6);
+    for(let y=Math.max(0,N.y-.2*hb);y<N.y-.03*hb;y++){let c=0;for(let x=N.x-half;x<=N.x+half;x+=2)if(M(x,y)>.5)c++;if(c>=2){top=y;break}}
+  }
+  hb=floor-top;
+  const [shL,shR]=pair(11,12),[elL,elR]=pair(13,14),[wrL,wrR]=pair(15,16),[hiL,hiR]=pair(23,24),[knL,knR]=pair(25,26);
+  const [ixL,ixR]=pair(19,20);
+  // bouts des doigts : on suit l'avant-bras jusqu'au bord de la silhouette
+  const tip=(el,wr,ix)=>{let dx=wr.x-el.x,dy=wr.y-el.y;const l=Math.hypot(dx,dy)||1;dx/=l;dy/=l;
+    let p={x:ix.x+dx*.02*hb,y:ix.y+dy*.02*hb};
+    if(mask){let last=wr,g=0;for(let s=0;s<.2*hb;s++){const x=wr.x+dx*s,y=wr.y+dy*s;if(M(x,y)>.4){last={x,y};g=0}else if(++g>4)break}
+      if(Math.hypot(last.x-wr.x,last.y-wr.y)>Math.hypot(ix.x-wr.x,ix.y-wr.y)*.8)p=last}
+    return p};
+  const fL=tip(elL,wrL,ixL),fR=tip(elR,wrR,ixR);
+  // hanches : largeur réelle prise sur la silhouette
+  const hc={x:(hiL.x+hiR.x)/2,y:(hiL.y+hiR.y)/2},hj=Math.abs(hiR.x-hiL.x)/2;
+  let hl=hc.x-hj*1.75,hr=hc.x+hj*1.75;
+  if(mask&&M(hc.x,hc.y)>.5){const edge=dir=>{let x=hc.x,g=0,e=x;for(let s=0;s<.16*hb;s++){x+=dir;if(M(x,hc.y)>.5){e=x;g=0}else if(++g>2)break}return e};
+    const a=edge(-1),b=edge(1);if(b-a>hj*2.2&&b-a<.3*hb){hl=a;hr=b}}
+  const sc={x:(shL.x+shR.x)/2,y:(shL.y+shR.y)/2},sj=Math.abs(shR.x-shL.x)/2*1.1;
+  const P2={head:{x:N.x,y:top},neck:{x:sc.x,y:sc.y-.04*hb},sl:{x:sc.x-sj,y:shL.y},sr:{x:sc.x+sj,y:shR.y},el:elL,er:elR,fl:fL,fr:fR,
+    hl:{x:hl,y:hiL.y},hr:{x:hr,y:hiR.y},kl:knL,kr:knR,al:feet[0],ar:feet[1]};
+  pts=PT.map(p=>({...p,x:P2[p.k].x*f,y:P2[p.k].y*f,moved:true}));
+  return poseQuality(L,W,H,d.n);
+}
+function focusPlayer(){ // cadre la vue sur le joueur
+  const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),pad=(y1-y0)*.08;
+  const W=cv.clientWidth,H=cv.clientHeight;view.s=Math.min(W/(x1-x0+2*pad),H/(y1-y0+2*pad),fitScale()*12);
+  view.ox=W/2-(x0+x1)/2*view.s;view.oy=H/2-(y0+y1)/2*view.s;draw();
+}
+function qualUI(){
+  $("qual").innerHTML=autoQ&&phase==="adj"?autoQ.map(c=>`<div class="${c.ok?"ok":"ko"}">${c.ok?"✅ "+c.n:"⚠️ "+c.fix}</div>`).join(""):"";
+}
+
+async function startEdit(i){
+  img=i;pts=[];taps=[];sel=null;phase="wait";autoQ=null;
   $("sc1").style.display="none";$("sc2").style.display="block";
   sizeCanvas();fit();legend();step();cv.scrollIntoView({behavior:"smooth",block:"center"});
+  try{
+    const d=await autoDetect();
+    if(img!==i)return;
+    if(d){autoQ=poseToPts(d);phase="adj";focusPlayer()}
+    else{phase="head";$("qual").innerHTML=`<div class="ko">⚠️ Joueur non détecté automatiquement : place les points à la main.</div>`}
+  }catch(e){if(img!==i)return;phase="head";$("qual").innerHTML=""}
+  step();draw();if(phase==="adj")qualUI();
 }
 function step(){
-  const t={head:"1/2 · Touche le <b>sommet de la tête</b><small>Pince avec deux doigts pour zoomer, glisse pour te déplacer.</small>",
+  const t={wait:"🔍 Détection du joueur…<small>Le squelette se place tout seul, quelques secondes.</small>",
+    head:"1/2 · Touche le <b>sommet de la tête</b><small>Pince avec deux doigts pour zoomer, glisse pour te déplacer.</small>",
     feet:"2/2 · Touche le <b>sol entre les pieds</b><small>Le squelette va se placer automatiquement.</small>",
-    adj:"Ajuste les points sur le joueur<small>Pose le doigt près d'un point : il suit ton doigt sans être caché. Zoome pour plus de précision.</small>"}[phase];
+    adj:(autoQ?"✅ Squelette placé automatiquement":"Ajuste les points sur le joueur")+"<small>Vérifie les points. Pose le doigt près d'un point pour le déplacer, il suit ton doigt sans être caché.</small>"}[phase];
   $("stepTxt").innerHTML=t;$("valid").style.display=phase==="adj"?"block":"none";$("replace").style.display=phase==="adj"?"block":"none";
+  if(phase!=="adj"&&phase!=="head")$("qual").innerHTML="";
 }
 const TPL_KID={head:[0,0],neck:[0,.17],sl:[-.13,.22],sr:[.13,.22],el:[-.3,.23],er:[.3,.23],fl:[-.48,.23],fr:[.48,.23],
   hl:[-.09,.52],hr:[.09,.52],kl:[-.08,.75],kr:[.08,.75],al:[-.08,.99],ar:[.08,.99]};
@@ -645,7 +811,7 @@ function placeSkeleton(top,bot){
   P("head").x=top.x;P("head").y=top.y;P("head").moved=true;
   P("al").moved=P("ar").moved=true;
 }
-$("replace").onclick=()=>{phase="head";pts=[];taps=[];step();draw()};
+$("replace").onclick=()=>{phase="head";pts=[];taps=[];autoQ=null;$("qual").innerHTML="";step();draw()};
 function legend(){$("legend").innerHTML=PT.map(p=>`<span class="chip${sel&&sel.k===p.k?" sel":""}" data-k="${p.k}"><span class="dot" style="background:${p.c}"></span>${p.n}</span>`).join("");
   $("legend").querySelectorAll(".chip").forEach(c=>c.onclick=()=>{if(phase!=="adj")return;sel=P(c.dataset.k);
     view.s=Math.max(view.s,fitScale()*3);view.ox=cv.clientWidth/2-sel.x*view.s;view.oy=cv.clientHeight/2-sel.y*view.s;legend();draw()})}
